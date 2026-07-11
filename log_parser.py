@@ -1,6 +1,7 @@
 import argparse
 import gzip
 import json
+import unittest
 import multiprocessing
 import sys
 import time
@@ -146,12 +147,48 @@ def detect_error_spikes(window_requests: Counter, window_5xx: Counter, threshold
                 })
     return sorted(spikes, key=lambda x: x["window"])
 
+class TestLogParser(unittest.TestCase):
+    def test_valid_line(self):
+        line = '203.0.113.42 - - [01/Jun/2026:09:14:22 +0000] "GET /products/1877 HTTP/1.1" 200 5324 "-" "Mozilla/5.0 ..."'
+        metrics = process_chunk([line])
+        self.assertEqual(metrics.total_requests, 1)
+        self.assertEqual(metrics.corrupted_lines, 0)
+        self.assertIn("203.0.113.42", metrics.ips)
+        self.assertEqual(metrics.endpoints["/products/1877"], 1)
+
+    def test_corrupted_line(self):
+        line = '203.0.113.42 - - 01/Jun/2026:09:14:22 +0000] "/products/1877 HTTP/1.1" 200 5324 "-" "Mozilla/5.0 ..."'
+        metrics = process_chunk([line])
+        self.assertEqual(metrics.total_requests, 0)
+        self.assertEqual(metrics.corrupted_lines, 1)
+       
+    def test_suspicious_activity(self):
+        line = '1.2.3.4 - - [11/Jul/2026:21:17:22 +0000] "POST /login HTTP/1.1" 401 123 "-" "-"'
+        metrics = process_chunk([line] * 15) # 15 failed logins
+        suspicious = analyze_suspicious_activity(metrics.login_401_ips, threshold=10)
+        self.assertIn("1.2.3.4", suspicious)
+        self.assertEqual(suspicious["1.2.3.4"], 15)
+
+    def test_error_spike(self):
+        line_ok = '1.2.3.4 - - [11/Jul/2026:21:15:22 +0000] "GET / HTTP/1.1" 200 123 "-" "-"'
+        line_err = '1.2.3.4 - - [11/Jul/2026:21:19:22 +0000] "GET / HTTP/1.1" 500 123 "-" "-"'
+        metrics = process_chunk([line_ok] * 100 + [line_err] * 20)
+        spikes = detect_error_spikes(metrics.window_requests, metrics.window_5xx, threshold_pct=10.0, min_requests=50)
+        self.assertEqual(len(spikes), 1)
+        self.assertEqual(spikes[0]["window"], "11/Jul/2026:21:15")
+
 def main():
     parser = argparse.ArgumentParser(description="Access Log Parser CLI")
     parser.add_argument("filepath", help="Path to the access.log (or .gz) file")
     parser.add_argument("--top", type=int, default=10, help="Number of top endpoints to display")
     parser.add_argument("--json", action="store_true", help="Output results in JSON format")
+    parser.add_argument("--test", action="store_true", help="Run self-tests and exit")
     args = parser.parse_args()
+
+    if args.test:
+        sys.argv = [sys.argv[0]] # clear args so unittest doesn't get confused
+        unittest.main()
+        return
 
     if not args.filepath:
         parser.print_help()

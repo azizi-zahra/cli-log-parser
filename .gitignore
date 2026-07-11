@@ -6,4 +6,5 @@ venv/
 .idea/
 
 access.log
+*.gz
 *.json
