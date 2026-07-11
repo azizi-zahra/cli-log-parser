@@ -1,3 +1,7 @@
+import argparse
+import multiprocessing
+import sys
+import time
 import re
 from dataclasses import dataclass
 from collections import Counter
@@ -78,3 +82,13 @@ def process_chunk(lines: list) -> ChunkMetrics:
             metrics.hours[hour] += 1
 
     return metrics
+
+def main():
+    parser = argparse.ArgumentParser(description="Access Log Parser CLI")
+    parser.add_argument("filepath", help="Path to the access log file")
+    args = parser.parse_args()
+
+    print(f"file path: {args.filepath}")
+
+if __name__ == "__main__":
+    main()
