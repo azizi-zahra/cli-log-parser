@@ -33,3 +33,14 @@ class ChunkMetrrics:
             self.endpoints = Counter()
         if self.hours is None:
             self.hours = Counter()
+
+def chunk_generator(filepath: str, chunk_size: int = 10000):
+    chunk = []
+    with open(filepath, 'r', encoding='utf-8', errors='replace') as f:
+        for line in f:
+            chunk.append(line)
+            if len(chunk) >= chunk_size:
+                yield chunk
+                chunk = []
+    if chunk:
+        yield chunk
