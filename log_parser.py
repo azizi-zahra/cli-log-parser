@@ -88,7 +88,58 @@ def main():
     parser.add_argument("filepath", help="Path to the access log file")
     args = parser.parse_args()
 
-    print(f"file path: {args.filepath}")
+    start_time = time.time()
+    
+    global_metrics = ChunkMetrics()
+    
+    pool_size = multiprocessing.cpu_count()
+
+    try:   
+        with multiprocessing.Pool(processes=pool_size) as pool:
+            results = pool.imap_unordered(process_chunk, chunk_generator(args.filepath))
+
+            for chunk_metrics in results:
+                global_metrics.total_requests += chunk_metrics.total_requests
+                global_metrics.corrupted_lines += chunk_metrics.corrupted_lines
+                global_metrics.ips.update(chunk_metrics.ips)
+                global_metrics.endpoints.update(chunk_metrics.endpoints)
+                global_metrics.errors += chunk_metrics.errors
+                global_metrics.hours.update(chunk_metrics.hours)
+    except FileNotFoundError:
+        print(f"Error: file '{args.filepath}' not found.", file=sys.stderr)
+        sys.exit(1)
+    
+    execution_time = time.time() - start_time
+
+    print("=" * 30)
+    print("ACCESS LOG REPORT")
+    print("=" * 30)
+    print(f"Total valid requests: {global_metrics.total_requests}")
+    print(f"Corrupted lines: {global_metrics.corrupted_lines}")
+    print(f"Unique IP addresses: {len(global_metrics.ips)}")
+    
+    error_rate = 0.0
+    if global_metrics.total_requests > 0:
+        error_rate = (global_metrics.errors / global_metrics.total_requests) * 100
+    print(f"Error rate (4xx/5xx): {error_rate:.2f}%")
+    print("-" * 30)
+    
+    print("Top 10 highest-traffic endpoints:")
+    for path, count in global_metrics.endpoints.most_common(10):
+        print(f"  {path}: {count} requests")
+    print("-" * 30)
+    
+    print("Time Distribution (Requests per Hour):")
+    max_requests_hour = max(global_metrics.hours.values(), default=1)
+    
+    for hour in sorted(global_metrics.hours.keys()):
+        count = global_metrics.hours[hour]
+        bar_len = int((count / max_requests_hour) * 20)
+        bar = "#" * bar_len
+        print(f"  {hour}:00 - {hour}:59 | {count:<8} {bar}")
+        
+    print("=" * 30)
+    print(f"Execution time: {execution_time:.2f} seconds")
 
 if __name__ == "__main__":
     main()
