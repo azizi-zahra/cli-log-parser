@@ -18,7 +18,7 @@ LOG_PATTERN = re.compile(
 )
 
 @dataclass
-class ChunkMetrrics:
+class ChunkMetrics:
     total_requests: int = 0
     corrupted_lines: int = 0
     ips: Set[str] = None
@@ -44,3 +44,6 @@ def chunk_generator(filepath: str, chunk_size: int = 10000):
                 chunk = []
     if chunk:
         yield chunk
+
+def process_chunk(lines: list) -> ChunkMetrics:
+    pass
