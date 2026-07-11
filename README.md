@@ -1,4 +1,4 @@
-# Log Parser CLI & Visualizer
+# Log Parser CLI
 
 A fast, concurrent command-line tool suite to parse, analyze, and visualize large `access.log` files in the standard Combined Log Format.
 
