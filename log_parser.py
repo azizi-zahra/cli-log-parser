@@ -46,4 +46,35 @@ def chunk_generator(filepath: str, chunk_size: int = 10000):
         yield chunk
 
 def process_chunk(lines: list) -> ChunkMetrics:
-    pass
+    metrics = ChunkMetrics()
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+
+        match = LOG_PATTERN.search(line)
+        if not match:
+            metrics.corrupted_lines += 1
+            continue
+
+        metrics.total_requests += 1
+
+        ip = match.group("ip")
+        if ip and ip != "-":
+            metrics.ips.add(ip)
+
+        request = match.group("request")
+        if request and request != "-":
+            parts = request.split() # format is: "method path protocol"
+            if len(parts) >= 2: 
+                metrics.endpoints[parts[1]] += 1
+
+        status = match.group("status")
+        if status and status.startswith(("4", "5")):
+            metrics.errors += 1
+            
+        hour = match.group("hour")
+        if hour:
+            metrics.hours[hour] += 1
+
+    return metrics
