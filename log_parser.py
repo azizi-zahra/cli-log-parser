@@ -1,5 +1,6 @@
 import argparse
 import gzip
+import json
 import multiprocessing
 import sys
 import time
@@ -149,6 +150,7 @@ def main():
     parser = argparse.ArgumentParser(description="Access Log Parser CLI")
     parser.add_argument("filepath", help="Path to the access.log (or .gz) file")
     parser.add_argument("--top", type=int, default=10, help="Number of top endpoints to display")
+    parser.add_argument("--json", action="store_true", help="Output results in JSON format")
     args = parser.parse_args()
 
     if not args.filepath:
@@ -188,6 +190,26 @@ def main():
     suspicious_ips = analyze_suspicious_activity(global_metrics.login_401_ips)
     spikes = detect_error_spikes(global_metrics.window_requests, global_metrics.window_5xx)
 
+    if args.json:
+        report = {
+            "execution_time_seconds": execution_time,
+            "total_requests": global_metrics.total_requests,
+            "corrupted_lines": global_metrics.corrupted_lines,
+            "unique_ips": len(global_metrics.ips),
+            "error_rate_pct": error_rate,
+            "status_codes": {
+                "4xx": global_metrics.errors_4xx,
+                "5xx": global_metrics.errors_5xx,
+                "other": global_metrics.total_requests - total_errors
+            },
+            "top_endpoints": dict(global_metrics.endpoints.most_common(args.top)),
+            "time_distribution": dict(sorted(global_metrics.hours.items())),
+            "suspicious_activity": suspicious_ips,
+            "error_spikes": spikes
+        }
+        print(json.dumps(report, indent=2))
+        return
+
     print("=" * 60)
     print("ACCESS LOG REPORT")
     print("=" * 60)
@@ -196,7 +218,7 @@ def main():
     print(f"Unique IP addresses:     {len(global_metrics.ips)}")
     print(f"Error rate (4xx/5xx):    {error_rate:.2f}%")
     print("-" * 60)
-    
+
     print(f"Top {args.top} highest-traffic endpoints:")
     for path, count in global_metrics.endpoints.most_common(args.top):
        print(f"  {path}: {count} requests") 
