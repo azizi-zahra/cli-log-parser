@@ -1,4 +1,8 @@
 import re
+from dataclasses import dataclass
+from collections import Counter
+from typing import Set
+
 
 
 # Example line:
@@ -12,3 +16,20 @@ LOG_PATTERN = re.compile(
     r'(?P<status>\d{3})\s+'
     r'(?P<size>\S+)' 
 )
+
+@dataclass
+class ChunkMetrrics:
+    total_requests: int = 0
+    corrupted_lines: int = 0
+    ips: Set[str] = None
+    endpoints: Counter = None
+    errors: int = 0
+    hours: Counter = None
+
+    def __post_init__(self):
+        if self.ips is None:
+            self.ips = set()
+        if self.endpoints is None:
+            self.endpoints = Counter()
+        if self.hours is None:
+            self.hours = Counter()
