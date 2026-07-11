@@ -1,4 +1,5 @@
 import argparse
+import gzip
 import multiprocessing
 import sys
 import time
@@ -7,15 +8,13 @@ from dataclasses import dataclass
 from collections import Counter
 from typing import Set
 
-
-
 # Example line:
 # 203.0.113.42 - - [01/Jun/2026:09:14:22 +0000] "GET /products/1877 HTTP/1.1" 200 5324 "-" "Mozilla/5.0 ..."
 LOG_PATTERN = re.compile(
     r'^(?P<ip>\S+)\s+'                 
     r'\S+\s+'
     r'\S+\s+'
-    r'\[(?P<date>[^:]+):(?P<hour>\d{2}):\d{2}:\d{2}\s+[^\]]+\]\s+'
+    r'\[(?P<date>[^:]+):(?P<hour>\d{2}):(?P<minute>\d{2}):\d{2}\s+[^\]]+\]\s+'
     r'"(?P<request>[^"]*)"\s+'
     r'(?P<status>\d{3})\s+'
     r'(?P<size>\S+)' 
@@ -27,8 +26,12 @@ class ChunkMetrics:
     corrupted_lines: int = 0
     ips: Set[str] = None
     endpoints: Counter = None
-    errors: int = 0
+    errors_5xx: int = 0
+    errors_4xx: int = 0
     hours: Counter = None
+    login_401_ips: Counter = None
+    window_requests: Counter = None
+    window_5xx: Counter = None
 
     def __post_init__(self):
         if self.ips is None:
@@ -37,10 +40,27 @@ class ChunkMetrics:
             self.endpoints = Counter()
         if self.hours is None:
             self.hours = Counter()
+        if self.login_401_ips is None:
+            self.login_401_ips = Counter()
+        if self.window_requests is None:
+            self.window_requests = Counter()
+        if self.window_5xx is None:
+            self.window_5xx = Counter()
+
+def get_window_key(date: str, hour: str, minute: str) -> str:
+    """Rounds the minute down to the nearest 5 for a 5-minute window key."""
+    min_int = int(minute)
+    window_min = (min_int // 5) * 5
+    return f"{date}:{hour}:{window_min:02d}"   
 
 def chunk_generator(filepath: str, chunk_size: int = 10000):
     chunk = []
-    with open(filepath, 'r', encoding='utf-8', errors='replace') as f:
+
+    is_gzipped = filepath.endswith('.gz')
+    open_func = gzip.open if is_gzipped else open
+    mode = 'rt' if is_gzipped else 'r'
+    
+    with open_func(filepath, mode) as f:
         for line in f:
             chunk.append(line)
             if len(chunk) >= chunk_size:
@@ -67,29 +87,76 @@ def process_chunk(lines: list) -> ChunkMetrics:
         if ip and ip != "-":
             metrics.ips.add(ip)
 
+        path = None
         request = match.group("request")
         if request and request != "-":
             parts = request.split() # format is: "method path protocol"
             if len(parts) >= 2: 
-                metrics.endpoints[parts[1]] += 1
+                path = parts[1]
+                metrics.endpoints[path] += 1
 
         status = match.group("status")
-        if status and status.startswith(("4", "5")):
-            metrics.errors += 1
+
+        # Detecting suspicious activintiy
+        if path == "/login" and status == "401" and ip and ip != "-":
+            metrics.login_401_ips[ip] += 1
             
+        date = match.group("date")
         hour = match.group("hour")
+        minute = match.group("minute")
+    
         if hour:
             metrics.hours[hour] += 1
 
+        # Error Spike Window Tracking
+        if date and hour and minute:
+            window_key = get_window_key(date, hour, minute)
+            metrics.window_requests[window_key] += 1
+            
+            if status.startswith("5"):
+                metrics.window_5xx[window_key] += 1
+                
+        if status.startswith("5"):
+            metrics.errors_5xx += 1
+        elif status.startswith("4"):
+            metrics.errors_4xx += 1
+
     return metrics
+
+def analyze_suspicious_activity(login_401_ips: Counter, threshold: int = 10):
+    suspicious = {}
+    for ip, count in login_401_ips.items():
+        if count >= threshold:
+            suspicious[ip] = count
+    return suspicious
+
+def detect_error_spikes(window_requests: Counter, window_5xx: Counter, threshold_pct: float = 10.0, min_requests: int = 50):
+    spikes = []
+    for window, requests in window_requests.items():
+        if requests >= min_requests:
+            errors = window_5xx.get(window, 0)
+            err_pct = (errors / requests) * 100
+            if err_pct >= threshold_pct:
+                spikes.append({
+                    "window": window,
+                    "requests": requests,
+                    "errors_5xx": errors,
+                    "error_rate_pct": round(err_pct, 2)
+                })
+    return sorted(spikes, key=lambda x: x["window"])
 
 def main():
     parser = argparse.ArgumentParser(description="Access Log Parser CLI")
-    parser.add_argument("filepath", help="Path to the access log file")
+    parser.add_argument("filepath", help="Path to the access.log (or .gz) file")
+    parser.add_argument("--top", type=int, default=10, help="Number of top endpoints to display")
     args = parser.parse_args()
 
+    if not args.filepath:
+        parser.print_help()
+        sys.exit(1)
+
     start_time = time.time()
-    
+
     global_metrics = ChunkMetrics()
     
     pool_size = multiprocessing.cpu_count()
@@ -103,32 +170,54 @@ def main():
                 global_metrics.corrupted_lines += chunk_metrics.corrupted_lines
                 global_metrics.ips.update(chunk_metrics.ips)
                 global_metrics.endpoints.update(chunk_metrics.endpoints)
-                global_metrics.errors += chunk_metrics.errors
+                global_metrics.errors_5xx += chunk_metrics.errors_5xx
+                global_metrics.errors_4xx += chunk_metrics.errors_4xx
                 global_metrics.hours.update(chunk_metrics.hours)
+                global_metrics.login_401_ips.update(chunk_metrics.login_401_ips)
+                global_metrics.window_requests.update(chunk_metrics.window_requests)
+                global_metrics.window_5xx.update(chunk_metrics.window_5xx)
     except FileNotFoundError:
         print(f"Error: file '{args.filepath}' not found.", file=sys.stderr)
         sys.exit(1)
     
     execution_time = time.time() - start_time
 
-    print("=" * 50)
+    total_errors = global_metrics.errors_5xx + global_metrics.errors_4xx
+    error_rate = (total_errors / global_metrics.total_requests * 100) if global_metrics.total_requests > 0 else 0
+    
+    suspicious_ips = analyze_suspicious_activity(global_metrics.login_401_ips)
+    spikes = detect_error_spikes(global_metrics.window_requests, global_metrics.window_5xx)
+
+    print("=" * 60)
     print("ACCESS LOG REPORT")
-    print("=" * 50)
-    print(f"Total valid requests: {global_metrics.total_requests}")
-    print(f"Corrupted lines: {global_metrics.corrupted_lines}")
-    print(f"Unique IP addresses: {len(global_metrics.ips)}")
+    print("=" * 60)
+    print(f"Total valid requests:    {global_metrics.total_requests}")
+    print(f"Corrupted/skipped lines: {global_metrics.corrupted_lines}")
+    print(f"Unique IP addresses:     {len(global_metrics.ips)}")
+    print(f"Error rate (4xx/5xx):    {error_rate:.2f}%")
+    print("-" * 60)
     
-    error_rate = 0.0
-    if global_metrics.total_requests > 0:
-        error_rate = (global_metrics.errors / global_metrics.total_requests) * 100
-    print(f"Error rate (4xx/5xx): {error_rate:.2f}%")
-    print("-" * 50)
+    print(f"Top {args.top} highest-traffic endpoints:")
+    for path, count in global_metrics.endpoints.most_common(args.top):
+       print(f"  {path}: {count} requests") 
+    print("-" * 60)
     
-    print("Top 10 highest-traffic endpoints:")
-    for path, count in global_metrics.endpoints.most_common(10):
-        print(f"  {path}: {count} requests")
-    print("-" * 50)
+    print("Suspicious Activity (Potential Brute-force):")
+    if suspicious_ips:
+        for ip, count in suspicious_ips.items():
+            print(f"  [WARNING] IP {ip} had {count} 401s on /login")
+    else:
+        print("  None detected.")
+    print("-" * 60)
     
+    print("Automated Error Spike Detection (5-min windows):")
+    if spikes:
+        for s in spikes:
+            print(f"  [ALERT] Window {s['window']} -> {s['error_rate_pct']}% error rate ({s['errors_5xx']} 5xx errors / {s['requests']} reqs)")
+    else:
+        print("  No significant 5xx spikes detected.")
+    print("-" * 60)
+
     print("Time Distribution (Requests per Hour):")
     max_requests_hour = max(global_metrics.hours.values(), default=1)
     
@@ -138,7 +227,7 @@ def main():
         bar = "#" * bar_len
         print(f"  {hour}:00 - {hour}:59 | {count:<8} {bar}")
         
-    print("=" * 50)
+    print("=" * 60)
     print(f"Execution time: {execution_time:.2f} seconds")
 
 if __name__ == "__main__":
