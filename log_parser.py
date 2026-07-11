@@ -111,9 +111,9 @@ def main():
     
     execution_time = time.time() - start_time
 
-    print("=" * 30)
+    print("=" * 50)
     print("ACCESS LOG REPORT")
-    print("=" * 30)
+    print("=" * 50)
     print(f"Total valid requests: {global_metrics.total_requests}")
     print(f"Corrupted lines: {global_metrics.corrupted_lines}")
     print(f"Unique IP addresses: {len(global_metrics.ips)}")
@@ -122,12 +122,12 @@ def main():
     if global_metrics.total_requests > 0:
         error_rate = (global_metrics.errors / global_metrics.total_requests) * 100
     print(f"Error rate (4xx/5xx): {error_rate:.2f}%")
-    print("-" * 30)
+    print("-" * 50)
     
     print("Top 10 highest-traffic endpoints:")
     for path, count in global_metrics.endpoints.most_common(10):
         print(f"  {path}: {count} requests")
-    print("-" * 30)
+    print("-" * 50)
     
     print("Time Distribution (Requests per Hour):")
     max_requests_hour = max(global_metrics.hours.values(), default=1)
@@ -138,7 +138,7 @@ def main():
         bar = "#" * bar_len
         print(f"  {hour}:00 - {hour}:59 | {count:<8} {bar}")
         
-    print("=" * 30)
+    print("=" * 50)
     print(f"Execution time: {execution_time:.2f} seconds")
 
 if __name__ == "__main__":
